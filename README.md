@@ -99,3 +99,20 @@ Licensed under either of
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you shall be dual licensed as above, without any
 additional terms or conditions.
+
+## Paused attempt checkpoints
+
+`Timer::save_checkpoint()` serializes an unfinished paused attempt, including its
+run definition, reference times, stored autosplitter selections, both clocks,
+completed/skipped splits, current position, and pause bookkeeping.
+`Timer::restore_checkpoint(bytes)` replaces an idle timer only after validating
+the complete saved state and leaves the restored attempt paused. It accepts the
+embedded route rather than requiring a matching route to be open first.
+
+The version-2 format does not save autosplitter memory or transient custom
+counters. Prototype version-1 checkpoint files are not accepted. The caller is
+responsible for atomically writing the returned JSON and for coordinating its
+autosplitter runtime. A suspended runtime can use `load_for_run` to validate the
+prospective run's module before replacing timer state; `unload_and_wait` drains
+old updates without holding the timer lock. Start the replacement runtime only
+when the user resumes.

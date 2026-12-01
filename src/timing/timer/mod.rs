@@ -15,6 +15,7 @@ use core::{fmt, mem, ops::Deref};
 mod tests;
 
 mod active_attempt;
+mod checkpoint;
 use active_attempt::{ActiveAttempt, State};
 
 /// A `Timer` provides all the capabilities necessary for doing speedrun attempts.
@@ -313,6 +314,7 @@ impl Timer {
                 },
                 attempt_started,
                 start_time,
+                prior_duration: TimeSpan::zero(),
                 original_offset: offset,
                 adjusted_offset: offset,
                 split_pause_times: Vec::new(),
@@ -676,7 +678,7 @@ impl Timer {
         if let State::Ended { attempt_ended } = active_attempt.state {
             attempt_ended - active_attempt.attempt_started
         } else {
-            TimeStamp::now() - active_attempt.start_time
+            active_attempt.prior_duration + (TimeStamp::now() - active_attempt.start_time)
         }
     }
 

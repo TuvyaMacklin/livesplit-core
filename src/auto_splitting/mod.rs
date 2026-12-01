@@ -813,17 +813,20 @@ impl<T: event::CommandSink + TimerQuery + Send + Sync + 'static> Runtime<T> {
     /// splits file, as it keeps parsing, unloading, and instantiation entirely
     /// within livesplit-core.
     pub fn load(&self, timer: T) -> Result<Option<PathBuf>, Error> {
+        let run = timer.get_timer().run().clone();
+        self.load_for_run(timer, &run)
+    }
+
+    /// Loads the configuration of a prospective run while keeping commands bound
+    /// to `timer`. With a suspended runtime, the frontend can validate the module
+    /// before replacing a run, then enable updates after publishing the new state.
+    pub fn load_for_run(&self, timer: T, run: &crate::Run) -> Result<Option<PathBuf>, Error> {
         let timer = Arc::new(timer);
         self.timer.store(Some(timer.clone()));
         self.unload()?;
-
-        let stored_settings = {
-            let timer = timer.get_timer();
-            timer
-                .run()
-                .stored_auto_splitter_settings()
-                .map_err(|source| Error::StoredSettingsLoadFailed { source })?
-        };
+        let stored_settings = run
+            .stored_auto_splitter_settings()
+            .map_err(|source| Error::StoredSettingsLoadFailed { source })?;
 
         let path = stored_settings
             .script_path()
@@ -877,6 +880,21 @@ impl<T: event::CommandSink + TimerQuery + Send + Sync + 'static> Runtime<T> {
         self.changed_sender
             .send(())
             .map_err(|_| Error::ThreadStopped)
+    }
+
+    /// Unloads the module and waits for an in-flight update to finish.
+    /// Call without holding the timer's lock before atomically replacing its state.
+    pub fn unload_and_wait(&self) -> Result<(), Error> {
+        let previous = self.shared_state.auto_splitter.swap(None);
+        self.loaded_path.store(None);
+        self.changed_sender
+            .send(())
+            .map_err(|_| Error::ThreadStopped)?;
+        if let Some(previous) = previous {
+            previous.interrupt_handle().interrupt();
+            drop(previous.lock());
+        }
+        Ok(())
     }
 
     /// Returns the path of the currently loaded auto splitter.
@@ -1131,7 +1149,19 @@ fn run<T: event::CommandSink + TimerQuery + Send + Sync>(
 
             // Intentionally not part of the if let to ensure the lock is
             // released early.
-            let result = auto_splitter.lock().update();
+            let result = {
+                let mut execution = auto_splitter.lock();
+                // Unload may have happened while this tick was waiting for the execution lock.
+                if !shared_state
+                    .auto_splitter
+                    .load()
+                    .as_ref()
+                    .is_some_and(|current| core::ptr::eq(&**current, auto_splitter))
+                {
+                    continue 'back_to_not_having_an_auto_splitter;
+                }
+                execution.update()
+            };
 
             if let Err(e) = result {
                 shared_state.auto_splitter.store(None);
@@ -1202,6 +1232,29 @@ mod tests {
     use super::*;
 
     const SCRIPT_PATH: &str = "Auto Splitters/Game.wasm";
+
+    #[test]
+    fn unloading_drains_updates_before_replacing_the_attempt() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/auto_splitting/start_every_tick.wasm");
+        let mut run = crate::Run::new();
+        run.push_segment(crate::Segment::new("Finish"));
+        let timer = crate::Timer::new(run).unwrap().into_shared();
+        let runtime = Runtime::new();
+        runtime.load_from_path(timer.clone(), path).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while timer.read().unwrap().current_phase() == TimerPhase::NotRunning {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        runtime.unload_and_wait().unwrap();
+        timer.write().unwrap().reset(false).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            timer.read().unwrap().current_phase(),
+            TimerPhase::NotRunning
+        );
+    }
 
     #[test]
     fn suspended_runtime_preserves_the_first_update() {
