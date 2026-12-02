@@ -667,7 +667,7 @@ impl core::error::Error for Error {
 pub struct Runtime<T: event::CommandSink + TimerQuery + Send + Sync + 'static> {
     shared_state: Arc<SharedState<T>>,
     changed_sender: Sender<()>,
-    start_updates: Option<Sender<()>>,
+    start_updates: Mutex<Option<Sender<()>>>,
     runtime: livesplit_auto_splitting::Runtime,
     loaded_path: ArcSwapOption<PathBuf>,
     timer: ArcSwapOption<T>,
@@ -719,7 +719,7 @@ impl<T: event::CommandSink + TimerQuery + Send + Sync + 'static> Runtime<T> {
     /// Starts the runtime. Doesn't actually load an auto splitter until
     /// [`load`][Runtime::load] is called.
     pub fn new() -> Self {
-        let mut runtime = Self::new_suspended();
+        let runtime = Self::new_suspended();
         runtime.start_updates();
         runtime
     }
@@ -764,7 +764,7 @@ impl<T: event::CommandSink + TimerQuery + Send + Sync + 'static> Runtime<T> {
         Self {
             shared_state,
             changed_sender,
-            start_updates: Some(start_updates),
+            start_updates: Mutex::new(Some(start_updates)),
             // TODO: unwrap?
             runtime: livesplit_auto_splitting::Runtime::new(Config::default()).unwrap(),
             loaded_path: ArcSwapOption::from(None),
@@ -775,8 +775,8 @@ impl<T: event::CommandSink + TimerQuery + Send + Sync + 'static> Runtime<T> {
     /// Enables updates for the currently loaded module and any subsequent
     /// loads. Calling this again or on a runtime created with [`new`](Self::new)
     /// leaves the running module and its tick schedule intact.
-    pub fn start_updates(&mut self) {
-        if let Some(start) = self.start_updates.take() {
+    pub fn start_updates(&self) {
+        if let Some(start) = self.start_updates.lock().unwrap().take() {
             start
                 .send(())
                 .expect("the worker holds its receiver until updates start");
@@ -1267,7 +1267,7 @@ mod tests {
         let timer = crate::Timer::new(run).unwrap().into_shared();
 
         for start in [false, true] {
-            let mut runtime = Runtime::new_suspended();
+            let runtime = Arc::new(Runtime::new_suspended());
             runtime.load_from_path(timer.clone(), path.clone()).unwrap();
             assert_eq!(runtime.loaded_path().as_deref(), Some(path.as_path()));
             assert_eq!(
@@ -1276,8 +1276,10 @@ mod tests {
             );
 
             if start {
+                let other_owner = Arc::clone(&runtime);
+                other_owner.start_updates();
                 runtime.start_updates();
-                runtime.start_updates();
+                drop(other_owner);
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while timer.read().unwrap().current_phase() == TimerPhase::NotRunning {
                     assert!(
