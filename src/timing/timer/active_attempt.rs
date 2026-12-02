@@ -11,6 +11,8 @@ pub struct ActiveAttempt {
     pub attempt_started: AtomicDateTime,
     /// The time stamp when the attempt started.
     pub start_time: TimeStamp,
+    /// Attempt duration accumulated before restoring a checkpoint.
+    pub prior_duration: TimeSpan,
     /// The original offset gets kept around to undo the pauses.
     pub original_offset: TimeSpan,
     /// The adjusted offset gets modified as pauses get accumulated.
